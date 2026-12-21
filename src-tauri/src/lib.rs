@@ -1518,19 +1518,91 @@ fn find_file_recursive(dir: &Path, target_name: &str) -> Option<PathBuf> {
     None
 }
 
-fn download_ytdlp_update() -> Result<String, String> {
+static ENGINE_OP_LOCK: Mutex<()> = Mutex::new(());
+
+fn fetch_latest_ytdlp_version() -> Option<String> {
+    let mut cmd = Command::new("curl.exe");
+    no_window(&mut cmd);
+    let out = cmd
+        .stdin(Stdio::null())
+        .args([
+            "-sI",
+            "--connect-timeout",
+            "8",
+            "--max-time",
+            "12",
+            "https://github.com/yt-dlp/yt-dlp/releases/latest",
+        ])
+        .output()
+        .ok()?;
+    let headers = String::from_utf8_lossy(&out.stdout);
+    for line in headers.lines() {
+        let lower = line.to_ascii_lowercase();
+        if lower.starts_with("location:") {
+            let tag = line.split("/tag/").nth(1)?.trim();
+            if !tag.is_empty() {
+                return Some(tag.to_string());
+            }
+        }
+    }
+    None
+}
+
+fn fetch_latest_ffmpeg_version() -> Option<String> {
+    let mut cmd = Command::new("curl.exe");
+    no_window(&mut cmd);
+    let out = cmd
+        .stdin(Stdio::null())
+        .args([
+            "-fsSL",
+            "--connect-timeout",
+            "8",
+            "--max-time",
+            "12",
+            "https://www.gyan.dev/ffmpeg/builds/release-version",
+        ])
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let ver = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    if ver.is_empty() { None } else { Some(ver) }
+}
+
+fn download_ytdlp_update(current_version: Option<&str>) -> Result<String, String> {
+    let _guard = ENGINE_OP_LOCK
+        .try_lock()
+        .map_err(|_| "Another engine install/update is already in progress. Please wait for it to finish.".to_string())?;
+
+    if let (Some(cur), Some(latest)) = (current_version, fetch_latest_ytdlp_version()) {
+        if cur.trim().eq_ignore_ascii_case(latest.trim()) {
+            return Ok(format!("yt-dlp {latest} is already up to date."));
+        }
+    }
+
     let dir = user_binaries_dir()
         .ok_or_else(|| "Could not determine LocalAppData directory.".to_string())?;
     fs::create_dir_all(&dir).map_err(|e| format!("Failed to create binaries dir: {e}"))?;
 
-    let tmp_path = dir.join("yt-dlp.exe.tmp");
+    let tmp_path = dir.join(format!("yt-dlp-{}.exe.tmp", std::process::id()));
     let final_path = dir.join("yt-dlp.exe");
     let url = "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe";
 
     let mut cmd = Command::new("curl.exe");
     no_window(&mut cmd);
     let out = cmd
-        .args(["-fsSL", "--retry", "2", "-o"])
+        .stdin(Stdio::null())
+        .args([
+            "-fsSL",
+            "--connect-timeout",
+            "15",
+            "--max-time",
+            "120",
+            "--retry",
+            "1",
+            "-o",
+        ])
         .arg(&tmp_path)
         .arg(url)
         .output()
@@ -1563,34 +1635,85 @@ fn download_ytdlp_update() -> Result<String, String> {
     ))
 }
 
-fn download_ffmpeg_update() -> Result<String, String> {
+fn download_ffmpeg_update(current_version: Option<&str>) -> Result<String, String> {
+    let _guard = ENGINE_OP_LOCK
+        .try_lock()
+        .map_err(|_| "Another engine install/update is already in progress. Please wait for it to finish.".to_string())?;
+
+    let latest_ver = fetch_latest_ffmpeg_version();
+    if let (Some(cur), Some(latest)) = (current_version, latest_ver.as_deref()) {
+        if cur.starts_with(latest) {
+            return Ok(format!("ffmpeg & ffprobe {latest} are already up to date."));
+        }
+    }
+
     let dir = user_binaries_dir()
         .ok_or_else(|| "Could not determine LocalAppData directory.".to_string())?;
     fs::create_dir_all(&dir).map_err(|e| format!("Failed to create binaries dir: {e}"))?;
 
-    let temp_root = std::env::temp_dir().join("openbox-ffmpeg-update");
-    let _ = fs::remove_dir_all(&temp_root);
+    let unique = format!(
+        "openbox-ffmpeg-{}-{}",
+        std::process::id(),
+        Local::now().timestamp_millis()
+    );
+    let temp_root = std::env::temp_dir().join(unique);
     fs::create_dir_all(&temp_root).map_err(|e| format!("Failed to create temp dir: {e}"))?;
 
     let zip_path = temp_root.join("ffmpeg-release-essentials.zip");
-    let url = "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip";
+    let mut urls = vec!["https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip".to_string()];
+    if let Some(ref v) = latest_ver {
+        urls.insert(
+            0,
+            format!("https://github.com/GyanD/codexffmpeg/releases/download/{v}/ffmpeg-{v}-essentials_build.zip"),
+        );
+    }
 
-    let mut dl_cmd = Command::new("curl.exe");
-    no_window(&mut dl_cmd);
-    let dl = dl_cmd
-        .args(["-fsSL", "--retry", "2", "-o"])
-        .arg(&zip_path)
-        .arg(url)
-        .output()
-        .map_err(|e| {
-            let _ = fs::remove_dir_all(&temp_root);
-            format!("Failed to launch curl.exe: {e}")
-        })?;
+    let mut downloaded = false;
+    let mut last_err = String::new();
+    for url in &urls {
+        let mut dl_cmd = Command::new("curl.exe");
+        no_window(&mut dl_cmd);
+        let dl = dl_cmd
+            .stdin(Stdio::null())
+            .args([
+                "-fsSL",
+                "--connect-timeout",
+                "15",
+                "--max-time",
+                "180",
+                "--retry",
+                "1",
+                "-o",
+            ])
+            .arg(&zip_path)
+            .arg(url)
+            .output();
+        match dl {
+            Ok(out) if out.status.success() => {
+                let sz = fs::metadata(&zip_path).map(|m| m.len()).unwrap_or(0);
+                if sz > 10_000_000 {
+                    downloaded = true;
+                    break;
+                }
+                last_err = format!("Downloaded archive was unexpectedly small ({sz} bytes) from {url}");
+                let _ = fs::remove_file(&zip_path);
+            }
+            Ok(out) => {
+                last_err = format!(
+                    "Download failed from {url}: {}",
+                    String::from_utf8_lossy(&out.stderr).trim()
+                );
+                let _ = fs::remove_file(&zip_path);
+            }
+            Err(e) => {
+                last_err = format!("Failed to launch curl.exe: {e}");
+            }
+        }
+    }
 
-    if !dl.status.success() {
-        let err = String::from_utf8_lossy(&dl.stderr).trim().to_string();
+    if !downloaded {
         let _ = fs::remove_dir_all(&temp_root);
-        return Err(format!("Failed to download FFmpeg release zip:\n{err}"));
+        return Err(format!("Failed to download FFmpeg release zip:\n{last_err}"));
     }
 
     let extract_dir = temp_root.join("extract");
@@ -1602,6 +1725,7 @@ fn download_ffmpeg_update() -> Result<String, String> {
     let mut tar_cmd = Command::new("tar.exe");
     no_window(&mut tar_cmd);
     let tar_out = tar_cmd
+        .stdin(Stdio::null())
         .args(["-xf"])
         .arg(&zip_path)
         .arg("-C")
@@ -1652,10 +1776,10 @@ async fn install_engine(name: String) -> Result<String, String> {
     tauri::async_runtime::spawn_blocking(move || {
         // Direct user-space install for primary media engines (no admin / winget quirks needed)
         if name == "yt-dlp" {
-            return download_ytdlp_update();
+            return download_ytdlp_update(None);
         }
         if name == "ffmpeg" || name == "ffprobe" {
-            return download_ffmpeg_update();
+            return download_ffmpeg_update(None);
         }
 
         let winget_id = winget_package_id(&name)
@@ -1663,6 +1787,7 @@ async fn install_engine(name: String) -> Result<String, String> {
         let mut cmd = Command::new("winget");
         no_window(&mut cmd);
         let output = cmd
+            .stdin(Stdio::null())
             .args([
                 "install",
                 "--id",
@@ -1693,21 +1818,22 @@ async fn install_engine(name: String) -> Result<String, String> {
 #[tauri::command]
 async fn update_engine(app: AppHandle, name: String) -> Result<String, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        let source = find_binary_with_app(Some(&app), &name)
-            .map(|(_, s)| s)
-            .unwrap_or("missing");
+        let found = find_binary_with_app(Some(&app), &name);
+        let source = found.as_ref().map(|(_, s)| *s).unwrap_or("missing");
+        let cur_ver = found.as_ref().and_then(|(p, _)| get_binary_version(&name, p));
 
         // Always update bundled / user-managed yt-dlp, ffmpeg, and ffprobe directly into
         // %LOCALAPPDATA%\OpenBox\binaries so updates never fail with Winget "No installed package found"
         // or read-only Program Files permission errors.
         if name == "yt-dlp" {
-            return download_ytdlp_update();
+            return download_ytdlp_update(cur_ver.as_deref());
         }
         if name == "ffmpeg" || name == "ffprobe" {
             if source == "system" {
                 let mut cmd = Command::new("winget");
                 no_window(&mut cmd);
                 let output = cmd
+                    .stdin(Stdio::null())
                     .args([
                         "upgrade",
                         "--id",
@@ -1720,21 +1846,23 @@ async fn update_engine(app: AppHandle, name: String) -> Result<String, String> {
                     .output();
                 if let Ok(out) = output {
                     let text = String::from_utf8_lossy(&out.stdout).trim().to_string();
-                    if out.status.success() || text.contains("No available upgrade found") {
+                    if out.status.success()
+                        || text.contains("No available upgrade found")
+                        || text.contains("No newer package versions are available")
+                    {
                         return Ok(if text.is_empty() {
                             format!("{name} is up to date.")
                         } else {
                             text
                         });
                     }
-                    // If Winget didn't manage this system copy, fall through to direct update
                     if !text.contains("No installed package found") {
                         let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
                         return Err(format!("{text}\n{err}").trim().to_string());
                     }
                 }
             }
-            return download_ffmpeg_update();
+            return download_ffmpeg_update(cur_ver.as_deref());
         }
 
         let winget_id = winget_package_id(&name)
@@ -1743,6 +1871,7 @@ async fn update_engine(app: AppHandle, name: String) -> Result<String, String> {
         let mut cmd = Command::new("winget");
         no_window(&mut cmd);
         let output = cmd
+            .stdin(Stdio::null())
             .args([
                 "upgrade",
                 "--id",

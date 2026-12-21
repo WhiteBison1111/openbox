@@ -36,6 +36,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [copiedName, setCopiedName] = useState<string | null>(null);
   const [busyEngine, setBusyEngine] = useState<string | null>(null);
   const [updatingAll, setUpdatingAll] = useState(false);
+  const [installingAll, setInstallingAll] = useState(false);
   const [engineMsg, setEngineMsg] = useState<{ text: string; isError: boolean } | null>(null);
   const [contextMenuEnabled, setContextMenuEnabled] = useState(false);
   const [ctxBusy, setCtxBusy] = useState(false);
@@ -136,9 +137,15 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     void loadSidecars();
   }, []);
 
+  const anyEngineBusy = busyEngine !== null || updatingAll || installingAll;
+
   const handleEngineAction = async (name: string, action: 'install' | 'update') => {
+    if (anyEngineBusy) return;
     setBusyEngine(`${action}:${name}`);
-    setEngineMsg(null);
+    setEngineMsg({
+      text: `${action === 'install' ? 'Installing' : 'Checking & updating'} ${name}...`,
+      isError: false,
+    });
     const cmd = action === 'install' ? 'install_engine' : 'update_engine';
     const res = await invokeSafe<string>(cmd, { name });
     if (res.ok) {
@@ -150,30 +157,52 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     await loadSidecars();
   };
 
-  const handleUpdateAll = async () => {
+  const handleBatchEngineAction = async (mode: 'update' | 'install') => {
+    if (anyEngineBusy) return;
     const targets = sidecars
-      .filter((s) => s.installed)
+      .filter((s) => (mode === 'update' ? s.installed : !s.installed))
       .map((s) => s.name)
-      // Updating ffmpeg already updates ffprobe from the same archive
-      .filter((name, idx, arr) => !(name === 'ffprobe' && arr.includes('ffmpeg') && idx > arr.indexOf('ffmpeg')));
-    if (targets.length === 0) return;
+      // Updating or installing ffmpeg already installs/updates ffprobe from the same archive
+      .filter(
+        (name, idx, arr) =>
+          !(name === 'ffprobe' && arr.includes('ffmpeg') && idx > arr.indexOf('ffmpeg')),
+      );
+    if (targets.length === 0) {
+      setEngineMsg({
+        text: mode === 'install' ? 'All engines are already installed.' : 'No installed engines to update.',
+        isError: false,
+      });
+      return;
+    }
 
-    setUpdatingAll(true);
+    if (mode === 'update') setUpdatingAll(true);
+    else setInstallingAll(true);
+
     const lines: string[] = [];
     let hasError = false;
-    for (const name of targets) {
-      setBusyEngine(`update:${name}`);
-      const res = await invokeSafe<string>('update_engine', { name });
+    const verb = mode === 'install' ? 'Installing' : 'Checking & updating';
+    const cmd = mode === 'install' ? 'install_engine' : 'update_engine';
+
+    for (let i = 0; i < targets.length; i++) {
+      const name = targets[i];
+      setBusyEngine(`${mode}:${name}`);
+      setEngineMsg({
+        text: [...lines, `⏳ [${i + 1}/${targets.length}] ${verb} ${name}...`].join('\n'),
+        isError: hasError,
+      });
+      const res = await invokeSafe<string>(cmd, { name });
       if (res.ok) {
         lines.push(`✓ ${name}: ${res.data}`);
       } else {
         hasError = true;
         lines.push(`✗ ${name}: ${res.error}`);
       }
+      setEngineMsg({ text: lines.join('\n'), isError: hasError });
     }
+
     setBusyEngine(null);
     setUpdatingAll(false);
-    setEngineMsg({ text: lines.join('\n'), isError: hasError });
+    setInstallingAll(false);
     await loadSidecars();
   };
 
@@ -351,21 +380,31 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               </div>
             </div>
           </div>
-          <div className="flex items-center gap-2 shrink-0">
-            {isTauri() && sidecars.some((s) => s.installed) && (
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            {isTauri() && sidecars.some((s) => !s.installed) && (
               <button
-                onClick={() => void handleUpdateAll()}
-                disabled={updatingAll || busyEngine !== null}
-                className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[12px] font-medium bg-accent/15 hover:bg-accent/25 text-blue-400 disabled:opacity-50 transition-colors"
+                onClick={() => void handleBatchEngineAction('install')}
+                disabled={anyEngineBusy}
+                className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[12px] font-medium bg-accent hover:bg-accent-hover text-white disabled:opacity-50 transition-colors"
               >
                 <Download className="w-3.5 h-3.5" />
+                {installingAll ? 'Installing...' : 'Install All'}
+              </button>
+            )}
+            {isTauri() && sidecars.some((s) => s.installed) && (
+              <button
+                onClick={() => void handleBatchEngineAction('update')}
+                disabled={anyEngineBusy}
+                className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[12px] font-medium bg-accent/15 hover:bg-accent/25 text-blue-400 disabled:opacity-50 transition-colors"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${updatingAll ? 'animate-spin' : ''}`} />
                 {updatingAll ? 'Updating...' : 'Update All'}
               </button>
             )}
             <button
               onClick={loadSidecars}
-              disabled={loading || updatingAll}
-              className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[12px] font-medium border border-border-strong hover:bg-white/[0.06] transition-colors"
+              disabled={loading || anyEngineBusy}
+              className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[12px] font-medium border border-border-strong hover:bg-white/[0.06] disabled:opacity-50 transition-colors"
               style={{ color: 'var(--text-primary)' }}
             >
               <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
@@ -454,7 +493,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   {isTauri() && !sc.installed && (
                     <button
                       onClick={() => void handleEngineAction(sc.name, 'install')}
-                      disabled={isInstalling}
+                      disabled={anyEngineBusy}
                       className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[11.5px] font-medium bg-accent hover:bg-accent-hover text-white disabled:opacity-50 transition-colors"
                     >
                       <Download className="w-3 h-3" />
@@ -464,7 +503,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   {isTauri() && sc.installed && (
                     <button
                       onClick={() => void handleEngineAction(sc.name, 'update')}
-                      disabled={isUpdating}
+                      disabled={anyEngineBusy}
                       className="px-2.5 py-1.5 rounded-lg text-[11.5px] font-medium bg-accent/15 hover:bg-accent/25 text-blue-400 disabled:opacity-50 transition-colors"
                     >
                       {isUpdating ? 'Updating...' : 'Update'}
@@ -494,7 +533,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <div className="font-semibold" style={{ color: 'var(--text-primary)' }}>
-              About OpenBox v0.1.0
+              About OpenBox v0.1.1
             </div>
             <p className="text-[12px] mt-0.5">
               Free, MIT-licensed desktop utility suite built with Tauri v2, React, TypeScript, and Rust.
