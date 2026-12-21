@@ -1,0 +1,1 @@
+# Keeps binaries/ tracked so Tauri bundle resources never fail before running scripts/fetch_sidecars.ps1
