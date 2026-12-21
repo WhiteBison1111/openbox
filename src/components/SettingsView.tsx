@@ -564,7 +564,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <div className="font-semibold" style={{ color: 'var(--text-primary)' }}>
-              About OpenBox v0.1.2
+              About OpenBox v0.1.3
             </div>
             <p className="text-[12px] mt-0.5">
               Free, MIT-licensed desktop utility suite built with Tauri v2, React, TypeScript, and Rust.

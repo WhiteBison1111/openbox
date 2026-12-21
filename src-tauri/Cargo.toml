@@ -1,6 +1,6 @@
 [package]
 name = "openbox"
-version = "0.1.2"
+version = "0.1.3"
 description = "Open-source local-first Windows utility suite with 107 tools"
 authors = ["OpenBox Contributors"]
 license = "MIT"

@@ -230,7 +230,9 @@ fn find_known_install_binary(name: &str) -> Option<PathBuf> {
             pf86.join("Tesseract-OCR").join("tesseract.exe"),
         ],
         "soffice" => vec![
+            pf.join("LibreOffice").join("program").join("soffice.com"),
             pf.join("LibreOffice").join("program").join("soffice.exe"),
+            pf86.join("LibreOffice").join("program").join("soffice.com"),
             pf86.join("LibreOffice").join("program").join("soffice.exe"),
         ],
         "HandBrakeCLI" => vec![pf.join("HandBrake").join("HandBrakeCLI.exe")],
@@ -317,14 +319,28 @@ fn find_binary_with_app(app: Option<&AppHandle>, name: &str) -> Option<(PathBuf,
 }
 
 fn get_binary_version(name: &str, path: &Path) -> Option<String> {
+    // On Windows, LibreOffice's GUI launcher (soffice.exe) opens a console window that blocks
+    // on "Press Enter to continue...". Always query its console wrapper (soffice.com) instead.
+    let target_buf: PathBuf;
+    let query_path: &Path = if name == "soffice" {
+        let com = path.with_extension("com");
+        if com.exists() {
+            target_buf = com;
+            &target_buf
+        } else {
+            return None;
+        }
+    } else {
+        path
+    };
+
     let arg = match name {
         "ffmpeg" | "ffprobe" => "-version",
-        "gswin64c" => "--version",
         _ => "--version",
     };
-    let mut cmd = Command::new(path);
+    let mut cmd = Command::new(query_path);
     no_window(&mut cmd);
-    let out = cmd.arg(arg).output().ok()?;
+    let out = cmd.stdin(Stdio::null()).arg(arg).output().ok()?;
     let stdout = String::from_utf8_lossy(&out.stdout);
     let stderr = String::from_utf8_lossy(&out.stderr);
     let combined = if stdout.trim().is_empty() { stderr } else { stdout };
@@ -335,6 +351,12 @@ fn get_binary_version(name: &str, path: &Path) -> Option<String> {
     }
     if let Some(rest) = first.strip_prefix("ffprobe version ") {
         return Some(rest.split_whitespace().next().unwrap_or(rest).to_string());
+    }
+    if name == "soffice" {
+        let parts: Vec<&str> = first.split_whitespace().collect();
+        if parts.len() >= 2 && parts[0].eq_ignore_ascii_case("LibreOffice") {
+            return Some(parts[1].to_string());
+        }
     }
     if first.len() > 48 {
         Some(first[..48].to_string())
