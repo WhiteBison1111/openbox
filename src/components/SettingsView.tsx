@@ -39,6 +39,70 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [engineMsg, setEngineMsg] = useState<{ text: string; isError: boolean } | null>(null);
   const [contextMenuEnabled, setContextMenuEnabled] = useState(false);
   const [ctxBusy, setCtxBusy] = useState(false);
+  const [updateChecking, setUpdateChecking] = useState(false);
+  const [updateInstalling, setUpdateInstalling] = useState(false);
+  const [updateStatus, setUpdateStatus] = useState<{ text: string; isError: boolean } | null>(null);
+  const [availableUpdate, setAvailableUpdate] = useState<{ version: string; body?: string; downloadAndInstall: (cb?: (ev: any) => void) => Promise<void> } | null>(null);
+
+  const handleCheckUpdate = async () => {
+    if (!isTauri()) return;
+    setUpdateChecking(true);
+    setUpdateStatus(null);
+    setAvailableUpdate(null);
+    try {
+      const { check } = await import('@tauri-apps/plugin-updater');
+      const update = await check();
+      if (update) {
+        setAvailableUpdate(update);
+        setUpdateStatus({
+          text: `OpenBox v${update.version} is available!`,
+          isError: false,
+        });
+      } else {
+        setUpdateStatus({
+          text: 'You are on the latest version of OpenBox.',
+          isError: false,
+        });
+      }
+    } catch (err) {
+      setUpdateStatus({
+        text: `Update check failed: ${err instanceof Error ? err.message : String(err)}`,
+        isError: true,
+      });
+    }
+    setUpdateChecking(false);
+  };
+
+  const handleInstallUpdate = async () => {
+    if (!availableUpdate) return;
+    setUpdateInstalling(true);
+    setUpdateStatus({ text: `Downloading OpenBox v${availableUpdate.version}...`, isError: false });
+    try {
+      let downloaded = 0;
+      let total = 0;
+      await availableUpdate.downloadAndInstall((ev: any) => {
+        if (ev.event === 'Started') {
+          total = ev.data?.contentLength ?? 0;
+        } else if (ev.event === 'Progress') {
+          downloaded += ev.data?.chunkLength ?? 0;
+          if (total > 0) {
+            const pct = Math.min(100, Math.round((downloaded / total) * 100));
+            setUpdateStatus({ text: `Downloading update... ${pct}%`, isError: false });
+          }
+        } else if (ev.event === 'Finished') {
+          setUpdateStatus({ text: 'Update installed! Restarting OpenBox...', isError: false });
+        }
+      });
+      const { relaunch } = await import('@tauri-apps/plugin-process');
+      await relaunch();
+    } catch (err) {
+      setUpdateStatus({
+        text: `Could not install update: ${err instanceof Error ? err.message : String(err)}`,
+        isError: true,
+      });
+    }
+    setUpdateInstalling(false);
+  };
 
   const loadSidecars = async () => {
     setLoading(true);
@@ -422,16 +486,54 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         </div>
       </div>
 
-      {/* About */}
+      {/* About & App Updates */}
       <div
-        className="rounded-card border border-border-subtle p-4 text-[12.5px] leading-relaxed"
+        className="rounded-card border border-border-subtle p-4 space-y-3 text-[12.5px] leading-relaxed"
         style={{ backgroundColor: 'var(--bg-card)', color: 'var(--text-secondary)' }}
       >
-        <div className="font-semibold mb-1" style={{ color: 'var(--text-primary)' }}>
-          About OpenBox
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <div className="font-semibold" style={{ color: 'var(--text-primary)' }}>
+              About OpenBox v0.1.0
+            </div>
+            <p className="text-[12px] mt-0.5">
+              Free, MIT-licensed desktop utility suite built with Tauri v2, React, TypeScript, and Rust.
+              Signed updates download directly from{' '}
+              <span className="font-mono text-blue-400">WhiteBison1111/openbox</span>.
+            </p>
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            {availableUpdate && (
+              <button
+                onClick={() => void handleInstallUpdate()}
+                disabled={updateInstalling}
+                className="px-3 py-1.5 rounded-lg text-[12px] font-medium bg-emerald-600 hover:bg-emerald-700 text-white disabled:opacity-50 transition-colors"
+              >
+                {updateInstalling ? 'Installing...' : `Install v${availableUpdate.version}`}
+              </button>
+            )}
+            <button
+              onClick={() => void handleCheckUpdate()}
+              disabled={updateChecking || updateInstalling || !isTauri()}
+              className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[12px] font-medium border border-border-strong hover:bg-white/[0.06] disabled:opacity-50 transition-colors"
+              style={{ color: 'var(--text-primary)' }}
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${updateChecking ? 'animate-spin' : ''}`} />
+              {updateChecking ? 'Checking...' : 'Check for Updates'}
+            </button>
+          </div>
         </div>
-        OpenBox is a free, MIT-licensed desktop utility suite built with Tauri v2, React, TypeScript, Tailwind CSS, and Rust.
-        Every file stays on your machine: outputs save into dated <code className="text-blue-300">OpenBox_YYYY-MM-DD</code> subfolders so originals stay untouched.
+        {updateStatus && (
+          <div
+            className={`px-3 py-2 rounded-lg text-[12px] font-mono ${
+              updateStatus.isError
+                ? 'bg-amber-500/10 text-amber-200 border border-amber-500/30'
+                : 'bg-emerald-500/10 text-emerald-200 border border-emerald-500/30'
+            }`}
+          >
+            {updateStatus.text}
+          </div>
+        )}
       </div>
     </div>
   );

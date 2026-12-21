@@ -28,8 +28,16 @@
   "bundle": {
     "active": true,
     "targets": ["nsis", "msi"],
+    "createUpdaterArtifacts": true,
     "resources": ["binaries/*"],
     "icon": ["icons/icon.ico", "icons/icon.png"]
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDY5NDA2OTREMDY5MzFEQzMKUldUREhaTUdUV2xBYVZPaG8xU2xSTkx5OWNSNUk4K2gvaXN2UDcwci9iOUJTZVdET3kzT0JUUWMK",
+      "endpoints": [
+        "https://github.com/WhiteBison1111/openbox/releases/latest/download/latest.json"
+      ]
+    }
   }
 }
-
