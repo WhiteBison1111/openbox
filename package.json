@@ -1,7 +1,7 @@
 {
   "name": "openbox",
   "private": true,
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "Open-source, local-first Windows utility suite with 107 everyday tools in a dark macOS/iOS-inspired interface.",
   "type": "module",
   "scripts": {

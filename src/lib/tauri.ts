@@ -11,6 +11,8 @@ export interface SidecarStatus {
   installed: boolean;
   path: string | null;
   version: string | null;
+  latestVersion: string | null;
+  updateAvailable: boolean;
   installHint: string;
   purpose: string;
 }
@@ -61,6 +63,8 @@ export const DEFAULT_SIDECARS: SidecarStatus[] = [
     installed: false,
     path: null,
     version: null,
+    latestVersion: null,
+    updateAvailable: false,
     installHint: 'winget install Gyan.FFmpeg',
     purpose: 'Video and audio compression, conversion, trimming, denoising, and GPU encoding',
   },
@@ -73,6 +77,8 @@ export const DEFAULT_SIDECARS: SidecarStatus[] = [
     installed: false,
     path: null,
     version: null,
+    latestVersion: null,
+    updateAvailable: false,
     installHint: 'winget install Gyan.FFmpeg',
     purpose: 'Media metadata, codecs, resolution, bitrate, and duration inspection',
   },
@@ -85,6 +91,8 @@ export const DEFAULT_SIDECARS: SidecarStatus[] = [
     installed: false,
     path: null,
     version: null,
+    latestVersion: null,
+    updateAvailable: false,
     installHint: 'winget install HandBrake.HandBrake.CLI',
     purpose: 'Backup video compressor/converter if FFmpeg is unavailable',
   },
@@ -97,6 +105,8 @@ export const DEFAULT_SIDECARS: SidecarStatus[] = [
     installed: false,
     path: null,
     version: null,
+    latestVersion: null,
+    updateAvailable: false,
     installHint: 'winget install yt-dlp.yt-dlp',
     purpose: 'Download 4K/8K videos and audio from links offline',
   },
@@ -109,7 +119,9 @@ export const DEFAULT_SIDECARS: SidecarStatus[] = [
     installed: false,
     path: null,
     version: null,
-    installHint: 'winget install Mikf.gallery-dl',
+    latestVersion: null,
+    updateAvailable: false,
+    installHint: 'winget install mikf.gallery-dl',
     purpose: 'Backup downloader for social media videos and image galleries',
   },
   {
@@ -121,7 +133,9 @@ export const DEFAULT_SIDECARS: SidecarStatus[] = [
     installed: false,
     path: null,
     version: null,
-    installHint: 'winget install qpdf.qpdf',
+    latestVersion: null,
+    updateAvailable: false,
+    installHint: 'winget install QPDF.QPDF',
     purpose: 'PDF encryption, decryption, linearization, and lossless optimization',
   },
   {
@@ -133,7 +147,9 @@ export const DEFAULT_SIDECARS: SidecarStatus[] = [
     installed: false,
     path: null,
     version: null,
-    installHint: 'winget install ArtifexSoftware.Ghostscript',
+    latestVersion: null,
+    updateAvailable: false,
+    installHint: 'https://github.com/ArtifexSoftware/ghostpdl-downloads/releases/latest',
     purpose: 'High-ratio PDF compression, flattening, and backup rendering',
   },
   {
@@ -145,6 +161,8 @@ export const DEFAULT_SIDECARS: SidecarStatus[] = [
     installed: false,
     path: null,
     version: null,
+    latestVersion: null,
+    updateAvailable: false,
     installHint: 'winget install UB-Mannheim.TesseractOCR',
     purpose: 'Local OCR and searchable PDF generation (falls back to Windows.Media.Ocr)',
   },
@@ -157,6 +175,8 @@ export const DEFAULT_SIDECARS: SidecarStatus[] = [
     installed: false,
     path: null,
     version: null,
+    latestVersion: null,
+    updateAvailable: false,
     installHint: 'winget install ImageMagick.ImageMagick',
     purpose: 'Backup image engine for HEIC/RAW/exotic formats beyond built-in Canvas',
   },
@@ -169,6 +189,8 @@ export const DEFAULT_SIDECARS: SidecarStatus[] = [
     installed: false,
     path: null,
     version: null,
+    latestVersion: null,
+    updateAvailable: false,
     installHint: 'winget install TheDocumentFoundation.LibreOffice',
     purpose: 'Headless Office (DOCX/PPTX/XLSX) to PDF conversion',
   },
@@ -181,6 +203,8 @@ export const DEFAULT_SIDECARS: SidecarStatus[] = [
     installed: false,
     path: null,
     version: null,
+    latestVersion: null,
+    updateAvailable: false,
     installHint: 'winget install JohnMacFarlane.Pandoc',
     purpose: 'Backup converter for Markdown, HTML, DOCX, RTF, and TXT documents',
   },

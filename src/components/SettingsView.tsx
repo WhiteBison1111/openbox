@@ -160,7 +160,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const handleBatchEngineAction = async (mode: 'update' | 'install') => {
     if (anyEngineBusy) return;
     const targets = sidecars
-      .filter((s) => (mode === 'update' ? s.installed : !s.installed))
+      .filter((s) => (mode === 'update' ? s.installed && s.updateAvailable : !s.installed))
       .map((s) => s.name)
       // Updating or installing ffmpeg already installs/updates ffprobe from the same archive
       .filter(
@@ -169,7 +169,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       );
     if (targets.length === 0) {
       setEngineMsg({
-        text: mode === 'install' ? 'All engines are already installed.' : 'No installed engines to update.',
+        text: mode === 'install' ? 'All engines are already installed.' : 'All installed engines are already up to date.',
         isError: false,
       });
       return;
@@ -381,26 +381,42 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             </div>
           </div>
           <div className="flex flex-wrap items-center gap-2 shrink-0">
-            {isTauri() && sidecars.some((s) => !s.installed) && (
-              <button
-                onClick={() => void handleBatchEngineAction('install')}
-                disabled={anyEngineBusy}
-                className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[12px] font-medium bg-accent hover:bg-accent-hover text-white disabled:opacity-50 transition-colors"
-              >
-                <Download className="w-3.5 h-3.5" />
-                {installingAll ? 'Installing...' : 'Install All'}
-              </button>
-            )}
-            {isTauri() && sidecars.some((s) => s.installed) && (
-              <button
-                onClick={() => void handleBatchEngineAction('update')}
-                disabled={anyEngineBusy}
-                className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[12px] font-medium bg-accent/15 hover:bg-accent/25 text-blue-400 disabled:opacity-50 transition-colors"
-              >
-                <RefreshCw className={`w-3.5 h-3.5 ${updatingAll ? 'animate-spin' : ''}`} />
-                {updatingAll ? 'Updating...' : 'Update All'}
-              </button>
-            )}
+            {isTauri() && (() => {
+              const missingCount = sidecars.filter((s) => !s.installed).length;
+              const upgradableCount = sidecars.filter((s) => s.installed && s.updateAvailable).length;
+              return (
+                <>
+                  {missingCount > 0 && (
+                    <button
+                      onClick={() => void handleBatchEngineAction('install')}
+                      disabled={anyEngineBusy}
+                      className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[12px] font-medium bg-accent hover:bg-accent-hover text-white disabled:opacity-50 transition-colors"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                      {installingAll ? 'Installing...' : `Install All (${missingCount})`}
+                    </button>
+                  )}
+                  {sidecars.some((s) => s.installed) && (
+                    <button
+                      onClick={() => void handleBatchEngineAction('update')}
+                      disabled={anyEngineBusy || upgradableCount === 0}
+                      className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[12px] font-medium transition-colors disabled:opacity-45 disabled:cursor-not-allowed ${
+                        upgradableCount > 0
+                          ? 'bg-accent/20 hover:bg-accent/30 text-blue-300'
+                          : 'bg-white/[0.06] text-slate-400'
+                      }`}
+                    >
+                      <RefreshCw className={`w-3.5 h-3.5 ${updatingAll ? 'animate-spin' : ''}`} />
+                      {updatingAll
+                        ? 'Updating...'
+                        : upgradableCount > 0
+                          ? `Update All (${upgradableCount})`
+                          : 'All Up to Date'}
+                    </button>
+                  )}
+                </>
+              );
+            })()}
             <button
               onClick={loadSidecars}
               disabled={loading || anyEngineBusy}
@@ -503,10 +519,25 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   {isTauri() && sc.installed && (
                     <button
                       onClick={() => void handleEngineAction(sc.name, 'update')}
-                      disabled={anyEngineBusy}
-                      className="px-2.5 py-1.5 rounded-lg text-[11.5px] font-medium bg-accent/15 hover:bg-accent/25 text-blue-400 disabled:opacity-50 transition-colors"
+                      disabled={anyEngineBusy || !sc.updateAvailable}
+                      title={
+                        sc.updateAvailable
+                          ? `Update to ${sc.latestVersion ?? 'latest'}`
+                          : 'Already on the latest available version'
+                      }
+                      className={`px-2.5 py-1.5 rounded-lg text-[11.5px] font-medium transition-colors disabled:opacity-45 disabled:cursor-not-allowed ${
+                        sc.updateAvailable
+                          ? 'bg-accent/20 hover:bg-accent/30 text-blue-300'
+                          : 'bg-white/[0.06] text-slate-400'
+                      }`}
                     >
-                      {isUpdating ? 'Updating...' : 'Update'}
+                      {isUpdating
+                        ? 'Updating...'
+                        : sc.updateAvailable
+                          ? sc.latestVersion
+                            ? `Update → ${sc.latestVersion}`
+                            : 'Update'
+                          : 'Up to date'}
                     </button>
                   )}
                   <button
@@ -533,7 +564,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <div className="font-semibold" style={{ color: 'var(--text-primary)' }}>
-              About OpenBox v0.1.1
+              About OpenBox v0.1.2
             </div>
             <p className="text-[12px] mt-0.5">
               Free, MIT-licensed desktop utility suite built with Tauri v2, React, TypeScript, and Rust.

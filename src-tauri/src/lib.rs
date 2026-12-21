@@ -129,6 +129,8 @@ pub struct SidecarStatus {
     pub installed: bool,
     pub path: Option<String>,
     pub version: Option<String>,
+    pub latest_version: Option<String>,
+    pub update_available: bool,
     pub install_hint: String,
     pub purpose: String,
 }
@@ -193,11 +195,79 @@ fn find_winget_links_binary(exe: &str) -> Option<PathBuf> {
     None
 }
 
+fn find_first_matching_child_exe(parent: &Path, dir_prefix: &str, rel_exe: &str) -> Option<PathBuf> {
+    let entries = fs::read_dir(parent).ok()?;
+    let mut matches: Vec<PathBuf> = entries
+        .filter_map(Result::ok)
+        .filter(|e| {
+            e.file_type().map(|t| t.is_dir()).unwrap_or(false)
+                && e.file_name()
+                    .to_string_lossy()
+                    .to_ascii_lowercase()
+                    .starts_with(&dir_prefix.to_ascii_lowercase())
+        })
+        .map(|e| e.path().join(rel_exe))
+        .filter(|p| p.exists())
+        .collect();
+    // Pick highest/newest lexicographical folder name (e.g. gs10.08.1 over gs10.02.0)
+    matches.sort();
+    matches.pop().map(|p| clean_path(&p))
+}
+
+/// Check standard Windows installer and WinGet package folders for engines that do not
+/// add themselves to PATH or `%LOCALAPPDATA%\Microsoft\WinGet\Links`.
+fn find_known_install_binary(name: &str) -> Option<PathBuf> {
+    let pf = PathBuf::from(r"C:\Program Files");
+    let pf86 = PathBuf::from(r"C:\Program Files (x86)");
+    let local_app = dirs::data_local_dir();
+    let winget_pkgs = local_app
+        .as_ref()
+        .map(|d| d.join("Microsoft").join("WinGet").join("Packages"));
+
+    let candidates: Vec<PathBuf> = match name {
+        "tesseract" => vec![
+            pf.join("Tesseract-OCR").join("tesseract.exe"),
+            pf86.join("Tesseract-OCR").join("tesseract.exe"),
+        ],
+        "soffice" => vec![
+            pf.join("LibreOffice").join("program").join("soffice.exe"),
+            pf86.join("LibreOffice").join("program").join("soffice.exe"),
+        ],
+        "HandBrakeCLI" => vec![pf.join("HandBrake").join("HandBrakeCLI.exe")],
+        "pandoc" => {
+            let mut v = vec![pf.join("Pandoc").join("pandoc.exe")];
+            if let Some(ref la) = local_app {
+                v.insert(0, la.join("Pandoc").join("pandoc.exe"));
+            }
+            v
+        }
+        _ => Vec::new(),
+    };
+    for p in candidates {
+        if p.exists() {
+            return Some(clean_path(&p));
+        }
+    }
+
+    match name {
+        "magick" => find_first_matching_child_exe(&pf, "ImageMagick", "magick.exe"),
+        "qpdf" => find_first_matching_child_exe(&pf, "qpdf", r"bin\qpdf.exe"),
+        "gswin64c" => find_first_matching_child_exe(&pf.join("gs"), "gs", r"bin\gswin64c.exe"),
+        "HandBrakeCLI" => winget_pkgs
+            .as_deref()
+            .and_then(|d| find_first_matching_child_exe(d, "HandBrake.HandBrake.CLI", "HandBrakeCLI.exe")),
+        "gallery-dl" => winget_pkgs
+            .as_deref()
+            .and_then(|d| find_first_matching_child_exe(d, "mikf.gallery-dl", "gallery-dl.exe")),
+        _ => None,
+    }
+}
+
 /// Resolve a sidecar binary in priority order:
 /// 1. User-updated overrides in %LOCALAPPDATA%\OpenBox\binaries (writable, no admin needed)
 /// 2. Bundled app resource dir (zero-setup installer)
 /// 3. Dev-time src-tauri/binaries
-/// 4. System PATH & WinGet Links folder
+/// 4. System PATH, WinGet Links, and standard Program Files / WinGet Package dirs
 fn find_binary_with_app(app: Option<&AppHandle>, name: &str) -> Option<(PathBuf, &'static str)> {
     let exe = format!("{name}.exe");
 
@@ -238,6 +308,11 @@ fn find_binary_with_app(app: Option<&AppHandle>, name: &str) -> Option<(PathBuf,
     if let Some(p) = find_winget_links_binary(&exe) {
         return Some((p, "system"));
     }
+
+    // 6. Fallback to standard Windows / WinGet package install folders
+    if let Some(p) = find_known_install_binary(name) {
+        return Some((p, "system"));
+    }
     None
 }
 
@@ -273,15 +348,87 @@ fn winget_package_id(name: &str) -> Option<&'static str> {
         "ffmpeg" | "ffprobe" => Some("Gyan.FFmpeg"),
         "HandBrakeCLI" => Some("HandBrake.HandBrake.CLI"),
         "yt-dlp" => Some("yt-dlp.yt-dlp"),
-        "gallery-dl" => Some("Mikf.gallery-dl"),
-        "qpdf" => Some("qpdf.qpdf"),
-        "gswin64c" => Some("ArtifexSoftware.Ghostscript"),
+        "gallery-dl" => Some("mikf.gallery-dl"),
+        "qpdf" => Some("QPDF.QPDF"),
         "tesseract" => Some("UB-Mannheim.TesseractOCR"),
         "magick" => Some("ImageMagick.ImageMagick"),
         "soffice" => Some("TheDocumentFoundation.LibreOffice"),
         "pandoc" => Some("JohnMacFarlane.Pandoc"),
         _ => None,
     }
+}
+
+fn check_winget_upgrades() -> HashMap<String, String> {
+    let mut map = HashMap::new();
+    let mut cmd = Command::new("winget");
+    no_window(&mut cmd);
+    let Ok(out) = cmd
+        .stdin(Stdio::null())
+        .args(["upgrade", "--accept-source-agreements"])
+        .output()
+    else {
+        return map;
+    };
+    let text = String::from_utf8_lossy(&out.stdout);
+    let known_ids = [
+        "Gyan.FFmpeg",
+        "HandBrake.HandBrake.CLI",
+        "yt-dlp.yt-dlp",
+        "mikf.gallery-dl",
+        "QPDF.QPDF",
+        "UB-Mannheim.TesseractOCR",
+        "ImageMagick.ImageMagick",
+        "TheDocumentFoundation.LibreOffice",
+        "JohnMacFarlane.Pandoc",
+    ];
+    for line in text.lines() {
+        for id in &known_ids {
+            if let Some(idx) = line.find(id) {
+                let after = line[idx + id.len()..].trim();
+                let cols: Vec<&str> = after.split_whitespace().collect();
+                // Expected columns after Id: <installed_ver> <available_ver> [source]
+                if cols.len() >= 2 {
+                    map.insert((*id).to_string(), cols[1].to_string());
+                } else if cols.len() == 1 {
+                    map.insert((*id).to_string(), cols[0].to_string());
+                } else {
+                    map.insert((*id).to_string(), "available".to_string());
+                }
+            }
+        }
+    }
+    map
+}
+
+fn fetch_latest_ghostscript_tag() -> Option<String> {
+    let mut cmd = Command::new("curl.exe");
+    no_window(&mut cmd);
+    let out = cmd
+        .stdin(Stdio::null())
+        .args([
+            "-sI",
+            "--connect-timeout",
+            "8",
+            "--max-time",
+            "12",
+            "https://github.com/ArtifexSoftware/ghostpdl-downloads/releases/latest",
+        ])
+        .output()
+        .ok()?;
+    let headers = String::from_utf8_lossy(&out.stdout);
+    for line in headers.lines() {
+        if line.to_ascii_lowercase().starts_with("location:") {
+            let tag = line.split("/tag/").nth(1)?.trim();
+            if !tag.is_empty() {
+                return Some(tag.to_string());
+            }
+        }
+    }
+    None
+}
+
+fn digits_only(s: &str) -> String {
+    s.chars().filter(|c| c.is_ascii_digit()).collect()
 }
 
 fn dated_output_dir(input: Option<&Path>, custom_base: Option<&str>) -> PathBuf {
@@ -399,21 +546,21 @@ fn check_sidecars_sync(app: &AppHandle) -> Vec<SidecarStatus> {
             "gallery-dl",
             "Video Download",
             "backup",
-            "winget install Mikf.gallery-dl",
+            "winget install mikf.gallery-dl",
             "Backup downloader for social media videos and image galleries",
         ),
         (
             "qpdf",
             "PDF & Docs",
             "primary",
-            "winget install qpdf.qpdf",
+            "winget install QPDF.QPDF",
             "PDF encryption, decryption, linearization, and lossless optimization",
         ),
         (
             "gswin64c",
             "PDF & Docs",
             "backup",
-            "winget install ArtifexSoftware.Ghostscript",
+            "https://github.com/ArtifexSoftware/ghostpdl-downloads/releases/latest",
             "High-ratio PDF compression, flattening, and backup rendering",
         ),
         (
@@ -446,6 +593,20 @@ fn check_sidecars_sync(app: &AppHandle) -> Vec<SidecarStatus> {
         ),
     ];
 
+    // Check latest versions in parallel so Recheck stays snappy
+    let (latest_ytdlp, latest_ffmpeg, latest_gs, winget_upgrades) = std::thread::scope(|s| {
+        let h_yt = s.spawn(fetch_latest_ytdlp_version);
+        let h_ff = s.spawn(fetch_latest_ffmpeg_version);
+        let h_gs = s.spawn(fetch_latest_ghostscript_tag);
+        let h_wg = s.spawn(check_winget_upgrades);
+        (
+            h_yt.join().ok().flatten(),
+            h_ff.join().ok().flatten(),
+            h_gs.join().ok().flatten(),
+            h_wg.join().unwrap_or_default(),
+        )
+    });
+
     specs
         .iter()
         .map(|(name, group, role, hint, purpose)| {
@@ -458,15 +619,62 @@ fn check_sidecars_sync(app: &AppHandle) -> Vec<SidecarStatus> {
             let version = found
                 .as_ref()
                 .and_then(|(p, _)| get_binary_version(name, p));
+            let installed = found.is_some();
+
+            let (latest_version, update_available) = if !installed {
+                (None, false)
+            } else {
+                match *name {
+                    "yt-dlp" => {
+                        let avail = match (&version, &latest_ytdlp) {
+                            (Some(cur), Some(lat)) => !cur.trim().eq_ignore_ascii_case(lat.trim()),
+                            _ => false,
+                        };
+                        (latest_ytdlp.clone(), avail)
+                    }
+                    "ffmpeg" | "ffprobe" => {
+                        let avail = match (&version, &latest_ffmpeg) {
+                            (Some(cur), Some(lat)) => !cur.starts_with(lat.as_str()),
+                            _ => false,
+                        };
+                        (latest_ffmpeg.clone(), avail)
+                    }
+                    "gswin64c" => {
+                        let avail = match (&version, &latest_gs) {
+                            (Some(cur), Some(tag)) => {
+                                let cur_d = digits_only(cur);
+                                let tag_d = digits_only(tag);
+                                !cur_d.is_empty() && !tag_d.is_empty() && cur_d != tag_d
+                            }
+                            _ => false,
+                        };
+                        (latest_gs.clone(), avail)
+                    }
+                    other => {
+                        if let Some(pkg_id) = winget_package_id(other) {
+                            if let Some(avail_ver) = winget_upgrades.get(pkg_id) {
+                                (Some(avail_ver.clone()), true)
+                            } else {
+                                (None, false)
+                            }
+                        } else {
+                            (None, false)
+                        }
+                    }
+                }
+            };
+
             SidecarStatus {
                 name: (*name).to_string(),
                 group: (*group).to_string(),
                 role: (*role).to_string(),
                 bundled: source == "bundled",
                 source,
-                installed: found.is_some(),
+                installed,
                 path: found.as_ref().map(|(p, _)| clean_path_str(p)),
                 version,
+                latest_version,
+                update_available,
                 install_hint: (*hint).to_string(),
                 purpose: (*purpose).to_string(),
             }
@@ -1771,6 +1979,58 @@ fn download_ffmpeg_update(current_version: Option<&str>) -> Result<String, Strin
     ))
 }
 
+fn download_ghostscript_install() -> Result<String, String> {
+    let _guard = ENGINE_OP_LOCK
+        .try_lock()
+        .map_err(|_| "Another engine install/update is already in progress. Please wait for it to finish.".to_string())?;
+
+    let tag = fetch_latest_ghostscript_tag()
+        .ok_or_else(|| "Could not determine latest Ghostscript release from GitHub.".to_string())?;
+    let exe_name = format!("{tag}w64.exe");
+    let url = format!("https://github.com/ArtifexSoftware/ghostpdl-downloads/releases/download/{tag}/{exe_name}");
+    let tmp_exe = std::env::temp_dir().join(format!("openbox-{exe_name}"));
+
+    let mut dl = Command::new("curl.exe");
+    no_window(&mut dl);
+    let out = dl
+        .stdin(Stdio::null())
+        .args(["-fsSL", "--connect-timeout", "15", "--max-time", "180", "--retry", "1", "-o"])
+        .arg(&tmp_exe)
+        .arg(&url)
+        .output()
+        .map_err(|e| format!("Failed to launch curl.exe: {e}"))?;
+    if !out.status.success() {
+        let _ = fs::remove_file(&tmp_exe);
+        return Err(format!(
+            "Failed to download Ghostscript ({exe_name}):\n{}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        ));
+    }
+
+    // Launch Ghostscript silent NSIS installer (elevates via UAC since it installs to Program Files)
+    let ps_script = format!(
+        "Start-Process -FilePath '{}' -ArgumentList '/S' -Verb RunAs -Wait",
+        clean_path_str(&tmp_exe).replace('\'', "''")
+    );
+    let mut ps = Command::new("powershell");
+    no_window(&mut ps);
+    let run = ps
+        .stdin(Stdio::null())
+        .args(["-NoProfile", "-Command", &ps_script])
+        .output()
+        .map_err(|e| format!("Failed to launch Ghostscript installer: {e}"))?;
+    let _ = fs::remove_file(&tmp_exe);
+
+    if run.status.success() {
+        Ok(format!("Installed Ghostscript ({tag})."))
+    } else {
+        Err(format!(
+            "Ghostscript installer was cancelled or failed:\n{}",
+            String::from_utf8_lossy(&run.stderr).trim()
+        ))
+    }
+}
+
 #[tauri::command]
 async fn install_engine(name: String) -> Result<String, String> {
     tauri::async_runtime::spawn_blocking(move || {
@@ -1780,6 +2040,9 @@ async fn install_engine(name: String) -> Result<String, String> {
         }
         if name == "ffmpeg" || name == "ffprobe" {
             return download_ffmpeg_update(None);
+        }
+        if name == "gswin64c" {
+            return download_ghostscript_install();
         }
 
         let winget_id = winget_package_id(&name)
@@ -1827,6 +2090,9 @@ async fn update_engine(app: AppHandle, name: String) -> Result<String, String> {
         // or read-only Program Files permission errors.
         if name == "yt-dlp" {
             return download_ytdlp_update(cur_ver.as_deref());
+        }
+        if name == "gswin64c" {
+            return download_ghostscript_install();
         }
         if name == "ffmpeg" || name == "ffprobe" {
             if source == "system" {
